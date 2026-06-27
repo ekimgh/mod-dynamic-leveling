@@ -1,0 +1,106 @@
+/*
+ * Copyright (C) 2016+ AzerothCore <www.azerothcore.org>, released under GNU AGPL v3 license: https://github.com/azerothcore/azerothcore-wotlk/blob/master/LICENSE-AGPL3
+ */
+
+#include "DynamicLeveling.h"
+#include "ConfigValueCache.h"
+#include "Creature.h"
+#include "Formulas.h"
+#include "ObjectMgr.h"
+#include "Player.h"
+#include "ScriptMgr.h"
+
+namespace
+{
+    enum class DynamicLevelingConfig
+    {
+        ENABLED,
+
+        NUM_CONFIGS,
+    };
+
+    class DynamicLevelingConfigData : public ConfigValueCache<DynamicLevelingConfig>
+    {
+    public:
+        DynamicLevelingConfigData() : ConfigValueCache(DynamicLevelingConfig::NUM_CONFIGS) { }
+
+        void BuildConfigCache() override
+        {
+            SetConfigValue<bool>(DynamicLevelingConfig::ENABLED, "DynamicLeveling.Enable", true);
+        }
+    };
+
+    DynamicLevelingConfigData configData;
+}
+
+bool DynamicLeveling::IsEnabled()
+{
+    return configData.GetConfigValue<bool>(DynamicLevelingConfig::ENABLED);
+}
+
+bool DynamicLeveling::IsEligibleForScaling(Creature const* creature)
+{
+    // Deliberately not gated on IsAlive(): a DoT applied while this creature was alive
+    // and scaled must keep ticking at the same scaled damage after it dies, since the
+    // creature dying mid-DoT is the normal case, not an edge case.
+    return creature && !creature->IsControlledByPlayer();
+}
+
+uint8 DynamicLeveling::GetVirtualLevel(Creature const* creature, Player const* player)
+{
+    uint8 native = creature->GetLevel();
+
+    if (!IsEnabled() || !IsEligibleForScaling(creature))
+        return native;
+
+    // Not grey to this player yet - leave it alone, vanilla behavior.
+    if (native > Acore::XP::GetGrayLevel(player->GetLevel()))
+        return native;
+
+    return player->GetLevel();
+}
+
+float DynamicLeveling::GetDamageRatio(Creature const* creature, Player const* player)
+{
+    uint8 virtualLevel = GetVirtualLevel(creature, player);
+    if (virtualLevel == creature->GetLevel())
+        return 1.0f;
+
+    uint32 nativeHealth = creature->GetCreateHealth();
+    if (!nativeHealth)
+        return 1.0f;
+
+    CreatureTemplate const* templ = creature->GetCreatureTemplate();
+    CreatureBaseStats const* targetStats = sObjectMgr->GetCreatureBaseStats(virtualLevel, templ->unit_class);
+    uint32 targetHealth = targetStats->GenerateHealth(templ);
+
+    return std::max(1.0f, float(targetHealth) / float(nativeHealth));
+}
+
+uint32 DynamicLeveling::GetVirtualHealth(Creature const* creature, Player const* player)
+{
+    return uint32(creature->GetHealth() * GetDamageRatio(creature, player));
+}
+
+uint32 DynamicLeveling::GetVirtualMaxHealth(Creature const* creature, Player const* player)
+{
+    return uint32(creature->GetMaxHealth() * GetDamageRatio(creature, player));
+}
+
+class DynamicLevelingWorldScript : public WorldScript
+{
+public:
+    DynamicLevelingWorldScript() : WorldScript("DynamicLevelingWorldScript", {
+        WORLDHOOK_ON_BEFORE_CONFIG_LOAD
+    }) { }
+
+    void OnBeforeConfigLoad(bool reload) override
+    {
+        configData.Initialize(reload);
+    }
+};
+
+void AddDynamicLevelingConfigScripts()
+{
+    new DynamicLevelingWorldScript();
+}
