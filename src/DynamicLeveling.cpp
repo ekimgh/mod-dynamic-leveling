@@ -5,7 +5,6 @@
 #include "DynamicLeveling.h"
 #include "ConfigValueCache.h"
 #include "Creature.h"
-#include "Formulas.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -15,6 +14,7 @@ namespace
     enum class DynamicLevelingConfig
     {
         ENABLED,
+        THRESHOLD,
 
         NUM_CONFIGS,
     };
@@ -27,6 +27,7 @@ namespace
         void BuildConfigCache() override
         {
             SetConfigValue<bool>(DynamicLevelingConfig::ENABLED, "DynamicLeveling.Enable", true);
+            SetConfigValue<uint32>(DynamicLevelingConfig::THRESHOLD, "DynamicLeveling.Threshold", 4);
         }
     };
 
@@ -53,11 +54,13 @@ uint8 DynamicLeveling::GetVirtualLevel(Creature const* creature, Player const* p
     if (!IsEnabled() || !IsEligibleForScaling(creature))
         return native;
 
-    // Not grey to this player yet - leave it alone, vanilla behavior.
-    if (native > Acore::XP::GetGrayLevel(player->GetLevel()))
-        return native;
+    uint32 threshold = configData.GetConfigValue<uint32>(DynamicLevelingConfig::THRESHOLD);
+    int32 target = int32(player->GetLevel()) - int32(threshold);
 
-    return player->GetLevel();
+    // Upscale-only and never below level 1: a monster already at or above
+    // (playerLevel - threshold) - including one that's a higher level than the
+    // player entirely - is left at its native level untouched.
+    return std::max<uint8>(native, uint8(std::max<int32>(target, 1)));
 }
 
 float DynamicLeveling::GetDamageRatio(Creature const* creature, Player const* player)

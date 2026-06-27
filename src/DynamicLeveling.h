@@ -21,8 +21,10 @@ namespace DynamicLeveling
     bool IsEligibleForScaling(Creature const* creature);
 
     // The creature's combat-table level as seen by the given player: its own real
-    // level, unless that would be grey (no XP) to the player, in which case it's
-    // raised to the player's real level so it stops being a free pass. Never lowered.
+    // level, unless that's more than DynamicLeveling.Threshold levels below the
+    // player, in which case it's raised to exactly (playerLevel - threshold).
+    // Equivalent to max(nativeLevel, playerLevel - threshold) - never lowered, and a
+    // monster already at or above the player's level is untouched either way.
     uint8 GetVirtualLevel(Creature const* creature, Player const* player);
 
     // How much bigger the creature's effective health/damage should be made to look,

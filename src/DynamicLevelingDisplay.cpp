@@ -65,7 +65,46 @@ public:
     }
 };
 
+// A level change doesn't touch any nearby creature, so nothing would otherwise
+// trigger a fresh update packet for them - their nameplate/health bar would keep
+// showing whatever was last sent until something unrelated (the creature takes
+// damage, the player re-enters visibility range, ...) eventually refreshes it.
+// Force one immediately for every creature this player can currently see.
+// Mirrors Player::UpdateTriggerVisibility (PlayerUpdates.cpp), which does the same
+// kind of forced per-player refresh today for GM-state-dependent fields.
+class DynamicLevelingRefresh : public PlayerScript
+{
+public:
+    DynamicLevelingRefresh() : PlayerScript("DynamicLevelingRefresh", {
+        PLAYERHOOK_ON_LEVEL_CHANGED
+    }) { }
+
+    void OnPlayerLevelChanged(Player* player, uint8 /*oldLevel*/) override
+    {
+        UpdateData updateData;
+
+        player->DoForAllVisibleWorldObjects([player, &updateData](WorldObject* object)
+        {
+            Creature* creature = object->ToCreature();
+            if (!creature || !DynamicLeveling::IsEligibleForScaling(creature))
+                return;
+
+            creature->SetFieldNotifyFlag(UF_FLAG_PUBLIC);
+            creature->BuildValuesUpdateBlockForPlayer(&updateData, player);
+            creature->RemoveFieldNotifyFlag(UF_FLAG_PUBLIC);
+        });
+
+        if (!updateData.HasData())
+            return;
+
+        WorldPacket packet;
+        updateData.BuildPacket(packet);
+        player->SendDirectMessage(&packet);
+    }
+};
+
 void AddDynamicLevelingDisplayScripts()
 {
     new DynamicLevelingDisplay();
+    new DynamicLevelingRefresh();
 }

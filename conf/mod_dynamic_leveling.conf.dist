@@ -10,10 +10,18 @@
 #
 #    DynamicLeveling.Enable
 #        Description: Enable upscaling of outleveled monsters (never downscaling).
-#                      A monster is only ever scaled up, and only when it would
-#                      otherwise be grey (no XP) to the engaging player.
+#                      A monster is only ever scaled up, never down.
 #        Default:     1 - Enabled
 #                     0 - Disabled
 #
+#    DynamicLeveling.Threshold
+#        Description: How many levels below a player a monster's native level must
+#                      be before it gets scaled up. A monster's effective level is
+#                      max(nativeLevel, playerLevel - Threshold) - e.g. with the
+#                      default of 4, a level 50 player scales any monster native
+#                      level 1-45 up to level 46; native level 46+ is left alone.
+#        Default:     4
+#
 
 DynamicLeveling.Enable = 1
+DynamicLeveling.Threshold = 4
