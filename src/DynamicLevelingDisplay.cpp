@@ -7,6 +7,7 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "Unit.h"
+#include "UpdateFieldFlags.h"
 #include "UpdateFields.h"
 
 namespace

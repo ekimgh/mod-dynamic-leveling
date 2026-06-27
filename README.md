@@ -35,13 +35,19 @@ correctly without it.
   to a scaled creature doesn't also starve your resource generation).
 - XP-on-kill, including the group "is this gray to me" check per member.
 - Display: nameplate/portrait level and health bar are patched per-observer
-  to show the scaled values, not the creature's real native ones.
+  to show the scaled values, not the creature's real native ones — and
+  refreshed immediately on level change (natural level-up or GM command),
+  not just whenever something else happens to touch the creature.
 
 See [LEVEL_SCALING_DESIGN.md](LEVEL_SCALING_DESIGN.md) for the full design
-history, formulas, and known open edge cases.
+history, formulas, the pitfalls hit along the way, and what's still deferred
+(per-character opt-in/opt-out, a couple of rare edge cases).
 
 ## Configuration
 
 See `conf/mod_dynamic_leveling.conf.dist`:
 
 - `DynamicLeveling.Enable` (default `1`) — enable/disable the whole module.
+- `DynamicLeveling.Threshold` (default `4`) — how many levels below a player
+  a monster's native level must be before it gets scaled up. A monster's
+  effective level is `max(nativeLevel, playerLevel - Threshold)`.

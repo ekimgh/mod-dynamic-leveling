@@ -65,19 +65,29 @@ uint8 DynamicLeveling::GetVirtualLevel(Creature const* creature, Player const* p
 
 float DynamicLeveling::GetDamageRatio(Creature const* creature, Player const* player)
 {
+    uint8 nativeLevel = creature->GetLevel();
     uint8 virtualLevel = GetVirtualLevel(creature, player);
-    if (virtualLevel == creature->GetLevel())
+    if (virtualLevel == nativeLevel)
         return 1.0f;
 
-    uint32 nativeHealth = creature->GetCreateHealth();
-    if (!nativeHealth)
-        return 1.0f;
-
+    // Compare two plain table lookups (native level vs. virtual level), neither
+    // including the rank-based elite/rare/boss health bonus (that's applied
+    // separately, only at spawn time, in Creature::SelectLevel - not accessible
+    // here). That keeps the ratio itself a clean "how does health scale with
+    // level" factor. Comparing the creature's real current health (which DOES
+    // include the rank bonus) against a hypothetical target health that doesn't
+    // would make the bonus cancel itself out of the result - the elite's real
+    // bonus needs to apply on top of this ratio, not be baked into it.
     CreatureTemplate const* templ = creature->GetCreatureTemplate();
-    CreatureBaseStats const* targetStats = sObjectMgr->GetCreatureBaseStats(virtualLevel, templ->unit_class);
-    uint32 targetHealth = targetStats->GenerateHealth(templ);
+    CreatureBaseStats const* nativeStats = sObjectMgr->GetCreatureBaseStats(nativeLevel, templ->unit_class);
+    uint32 nativeBaseHealth = nativeStats->GenerateHealth(templ);
+    if (!nativeBaseHealth)
+        return 1.0f;
 
-    return std::max(1.0f, float(targetHealth) / float(nativeHealth));
+    CreatureBaseStats const* targetStats = sObjectMgr->GetCreatureBaseStats(virtualLevel, templ->unit_class);
+    uint32 targetBaseHealth = targetStats->GenerateHealth(templ);
+
+    return std::max(1.0f, float(targetBaseHealth) / float(nativeBaseHealth));
 }
 
 uint32 DynamicLeveling::GetVirtualHealth(Creature const* creature, Player const* player)
