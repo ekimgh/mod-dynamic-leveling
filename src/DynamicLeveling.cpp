@@ -5,8 +5,10 @@
 #include "DynamicLeveling.h"
 #include "ConfigValueCache.h"
 #include "Creature.h"
+#include "DBCStores.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "QuestDef.h"
 #include "ScriptMgr.h"
 
 namespace
@@ -15,6 +17,7 @@ namespace
     {
         ENABLED,
         THRESHOLD,
+        QUEST_SCALING_ENABLED,
 
         NUM_CONFIGS,
     };
@@ -28,6 +31,8 @@ namespace
         {
             SetConfigValue<bool>(DynamicLevelingConfig::ENABLED, "DynamicLeveling.Enable", true);
             SetConfigValue<uint32>(DynamicLevelingConfig::THRESHOLD, "DynamicLeveling.Threshold", 4);
+            SetConfigValue<bool>(DynamicLevelingConfig::QUEST_SCALING_ENABLED,
+                "DynamicLeveling.QuestScaling.Enable", true);
         }
     };
 
@@ -37,6 +42,11 @@ namespace
 bool DynamicLeveling::IsEnabled()
 {
     return configData.GetConfigValue<bool>(DynamicLevelingConfig::ENABLED);
+}
+
+bool DynamicLeveling::IsQuestScalingEnabled()
+{
+    return IsEnabled() && configData.GetConfigValue<bool>(DynamicLevelingConfig::QUEST_SCALING_ENABLED);
 }
 
 bool DynamicLeveling::IsEligibleForScaling(Creature const* creature)
@@ -98,6 +108,56 @@ uint32 DynamicLeveling::GetVirtualHealth(Creature const* creature, Player const*
 uint32 DynamicLeveling::GetVirtualMaxHealth(Creature const* creature, Player const* player)
 {
     return uint32(creature->GetMaxHealth() * GetDamageRatio(creature, player));
+}
+
+int32 DynamicLeveling::GetVirtualQuestLevel(Player const* player, Quest const* quest)
+{
+    int32 questLevel = quest->GetQuestLevel();
+    if (!IsQuestScalingEnabled() || questLevel == -1)
+        return questLevel; // scaling off, or already tracks the player's level 1:1
+
+    uint32 threshold = configData.GetConfigValue<uint32>(DynamicLevelingConfig::THRESHOLD);
+
+    // Same shape as GetVirtualLevel for monsters: anchor toward the player's level,
+    // never the quest's own. A quest already within Threshold levels of the player
+    // is untouched either way (result == questLevel).
+    return std::max<int32>(questLevel, int32(player->GetLevel()) - int32(threshold));
+}
+
+uint32 DynamicLeveling::ScaleQuestXP(Player const* player, Quest const* quest, uint32 xp)
+{
+    if (!IsQuestScalingEnabled() || !xp)
+        return xp;
+
+    int32 questLevel = quest->GetQuestLevel();
+    int32 virtualLevel = GetVirtualQuestLevel(player, quest);
+    if (virtualLevel == questLevel)
+        return xp; // not actually outleveled (or Level == -1) - already within the normal "green" band
+
+    // Quest::XPValue's base-XP table lookup always reads the quest's own stored
+    // Level - the level argument only ever scales the *discount* applied to that one
+    // fixed row, so there's no way to ask it "what would a level-X quest give" by
+    // varying the argument. Look the virtual level's row up directly instead (same
+    // "two raw table lookups, no reimplemented discount math" shape as
+    // GetDamageRatio above).
+    QuestXPEntry const* virtualEntry = sQuestXPStore.LookupEntry(uint32(virtualLevel));
+    if (!virtualEntry)
+        return xp;
+
+    uint32 realBase = quest->XPValue(player->GetLevel());
+    if (!realBase)
+        return xp;
+
+    // virtualLevel is exactly (realLevel - threshold) whenever this line is reached,
+    // so the gap between them is exactly Threshold - which Quest::XPValue's own
+    // diffFactor formula already treats as a full, undiscounted (10/10) reward. The
+    // raw table entry IS the full reward at that virtual level; no separate discount
+    // factor needed.
+    // (Skips XPValue's final rounding-to-nearest-5/25/50 step for this side - a
+    // cosmetic difference of at most a few XP, not worth reimplementing here.)
+    uint32 virtualBase = virtualEntry->Exp[quest->GetXPId()];
+
+    return uint32(xp * (float(virtualBase) / float(realBase)));
 }
 
 class DynamicLevelingWorldScript : public WorldScript

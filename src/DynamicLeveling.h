@@ -9,6 +9,7 @@
 
 class Creature;
 class Player;
+class Quest;
 
 namespace DynamicLeveling
 {
@@ -38,6 +39,29 @@ namespace DynamicLeveling
     // numbers consistent with the same ratio actually driving damage taken/dealt.
     uint32 GetVirtualHealth(Creature const* creature, Player const* player);
     uint32 GetVirtualMaxHealth(Creature const* creature, Player const* player);
+
+    bool IsQuestScalingEnabled();
+
+    // The quest's level as it should be displayed/used for scaling math: its own
+    // stored Level, unless that's more than DynamicLeveling.Threshold levels below
+    // the player, in which case it's raised to exactly (playerLevel - threshold) -
+    // same shape as GetVirtualLevel for monsters. Returns the raw Level unchanged
+    // for Level == -1 (the client already special-cases this; not a gap to begin
+    // with) and whenever quest scaling is disabled.
+    int32 GetVirtualQuestLevel(Player const* player, Quest const* quest);
+
+    // Re-scales an already-computed quest XP reward so a quest more than
+    // DynamicLeveling.Threshold levels below the player pays out as if the quest
+    // itself were a virtual level of max(questLevel, playerLevel - threshold) -
+    // the same shape as GetVirtualLevel for monsters, anchored toward the player's
+    // level, not the quest's own. Rescales `xp` by the ratio between the DBC base-XP
+    // table's row at that virtual level and Quest::XPValue's own (heavily
+    // discounted) real-level result, rather than reimplementing XPValue's discount
+    // math - preserves every other multiplier (daily/weekly rate, XP buff auras, ...)
+    // already baked into `xp`.
+    // No-op for quests with Level == -1 (already tracks the player's level with no
+    // gap at all) and for quests at or within the threshold of the player already.
+    uint32 ScaleQuestXP(Player const* player, Quest const* quest, uint32 xp);
 }
 
 #endif

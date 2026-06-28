@@ -7,6 +7,7 @@ void AddDynamicLevelingConfigScripts();
 void AddDynamicLevelingScalingScripts();
 void AddDynamicLevelingDamageScripts();
 void AddDynamicLevelingDisplayScripts();
+void AddDynamicLevelingQuestScripts();
 
 // Add all
 void Addmod_dynamic_levelingScripts()
@@ -15,5 +16,6 @@ void Addmod_dynamic_levelingScripts()
     AddDynamicLevelingScalingScripts();
     AddDynamicLevelingDamageScripts();
     AddDynamicLevelingDisplayScripts();
+    AddDynamicLevelingQuestScripts();
 }
 

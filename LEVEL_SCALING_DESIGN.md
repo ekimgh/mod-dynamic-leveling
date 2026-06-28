@@ -1,7 +1,8 @@
 # Dynamic Level Scaling — Design Notes
 
-Status: implemented and working end-to-end (combat resolution, damage scaling,
-armor/resist, rage, XP, display, level-change refresh). Per-character
+Status: implemented (combat resolution, damage scaling, armor/resist, rage,
+kill XP, display, level-change refresh, quest XP). Quest XP scaling is
+implemented but not yet built/tested in-game (the rest has been). Per-character
 opt-in/opt-out is designed but deliberately deferred — see "Deferred work"
 at the end.
 
@@ -476,12 +477,224 @@ engine itself already uses for an analogous case —
 which force-refreshes GM-state-dependent fields today. All public API, no
 core change needed.
 
+## Quest XP scaling
+
+Extends the same "never grey, can still be green" philosophy to quest XP,
+reusing the same `DynamicLeveling.Threshold` value. No core change needed —
+investigated first (this section records that investigation, not just the
+result), and a clean existing hook covered it completely.
+
+**The actual quest XP formula** — `Quest::XPValue` ([QuestDef.cpp:199](src/server/game/Quests/QuestDef.cpp#L199)):
+```
+quest_level = (quest.Level == -1) ? playerLevel : quest.Level
+diffFactor  = clamp(2 * (quest_level - playerLevel) + 20, 1, 10)
+xp          = baseXpForQuestLevel * diffFactor / 10
+```
+Two things worth knowing before touching this: a quest with `Level == -1`
+already tracks the player's level exactly (no gap, ever - not a target for
+this fix at all). And `diffFactor` never actually reaches `0` - the engine's
+own floor is 10% of base XP, not zero. So "grey" here doesn't mean "zero,"
+it means "small enough to feel pointless," same complaint as the original
+motivation for monster scaling. Also notable: full (`diffFactor` capped at
+10, i.e. 100% of base) XP is already paid out for any player up to 5 levels
+above the quest - the discount only starts past that. With the default
+`Threshold` of `4`, capping the effective level at `questLevel + 4` lands
+comfortably inside that already-full-XP zone, so this isn't inventing a new
+bonus tier - it's just preventing the existing discount from ever engaging
+within the same level band the monster-scaling threshold already protects.
+
+**The fix** (`DynamicLeveling::ScaleQuestXP`, `DynamicLevelingQuest.cpp`):
+rather than re-deriving the formula above, call the real `Quest::XPValue`
+twice - once at the player's real level, once at a capped
+`min(realLevel, questLevel + threshold)` - and rescale the *already-computed*
+XP value (which has the daily/weekly rate and any XP-buff auras already
+applied) by the ratio between the two. Same "derive a ratio, don't
+reimplement the formula" approach used for the rage compensation earlier.
+
+Hooked via `PlayerScript::OnPlayerQuestComputeXP` ([PlayerScript.h:456](src/server/game/Scripting/ScriptDefines/PlayerScript.h#L456)),
+which (same `enabledHooks` opt-in requirement as everything else in this
+module) fires with `xpValue` by reference. Checked all three call sites that
+invoke it - the actual reward-on-completion path
+([PlayerQuest.cpp:751](src/server/game/Entities/Player/PlayerQuest.cpp#L751))
+*and* both quest-detail preview paths in `GossipDef.cpp` (lines
+[471](src/server/game/Entities/Creature/GossipDef.cpp#L471) and
+[724](src/server/game/Entities/Creature/GossipDef.cpp#L724)) call this same
+hook right after computing the base XP - so the quest-log preview and the
+actual reward always agree, with one hook implementation covering both.
+
+**Gold rewards — investigated twice (first pass was imprecise). No fix
+needed, but for a more specific reason than first stated.** First check:
+does quest gold have the same "outleveling discounts it" problem XP does?
+Confirmed it doesn't, full stop - queried this server's live `quest_template`
+table directly. 9,117 of 9,505 quests (96%) pay a flat `RewardMoney` value
+(`Quest::GetRewOrReqMoney`, [QuestDef.cpp:239](src/server/game/Quests/QuestDef.cpp#L239))
+that never changes with level, in *either* direction - not discounted when
+outleveled, never boosted either. The other 388 (4%) use
+`RewardMoneyDifficulty`, which looks up a reward keyed by the player's
+*current* level (`ObjectMgr::GetQuestMoneyReward`) rather than the quest's -
+**but a follow-up query showed every single one of those 388 quests also
+has `Level == -1`** (the "already tracks the player's level" sentinel,
+the same one `ScaleQuestXP` already skips for XP). So the two mechanisms
+never actually intersect: there is no quest in this data where a *fixed*
+level quest's gold changes because you outleveled it. The first summary of
+this implied the tiered mechanism was relevant to outleveled quests; it
+isn't - it only applies to quests that were never going to have an
+outleveling problem in the first place.
+
+**Gold bonus for upscaled quests — built, tested in-game, then fully reverted.**
+First real-quest test (a level 10 quest at level 30) produced an ~1g84s
+bonus on top of a 3s50c base reward - the XP boost it was sized from
+(133 -> 3204) was already much bigger than expected once seen on a real
+quest instead of in the abstract, and running that through a 6-copper-per-XP
+conversion amplified it into something that read as a clear economy problem,
+not a quality-of-life fix. Pulled `IsQuestGoldBonusEnabled`/`GrantQuestGoldBonus`
+from `DynamicLeveling.h/.cpp`, the `OnPlayerCompleteQuest` handler from
+`DynamicLevelingQuest.cpp`, and the config option entirely - no core change
+needed undoing, since this reused the already-existing `OnPlayerCompleteQuest`
+hook rather than adding a new one. Left the design reasoning and the two
+exploit-shaped pitfalls below in place since they're real, transferable
+lessons if a gold mechanic gets revisited with a gentler formula.
+
+Since there's no existing discount to reverse, this was a *new* bonus rather
+than a fix - the formula and the gating below were both explicit design
+decisions, not something the engine already mandated. Reuses the exact
+conversion the engine already uses for its own "give gold instead of XP at
+max level" mechanic, `Quest::GetRewMoneyMaxLevel()`
+([QuestDef.cpp:258](src/server/game/Quests/QuestDef.cpp#L258)) -
+`XP * 6 copper`, a documented real WoW formula:
+
+```
+bonus = (scaledXp - originalXp) * 6 copper   // the *boost*, not the full scaled XP
+```
+
+Using the delta rather than the full scaled value means the bonus is
+mathematically zero whenever `ScaleQuestXP` didn't actually touch the quest
+(within the threshold band, or `Level == -1`) - by construction, not a
+second condition that could drift out of sync with `ScaleQuestXP`'s own
+gating.
+
+**Two exploit-shaped pitfalls found and closed while wiring this up - both
+worth knowing about if this is ever touched again:**
+
+1. **Preview vs. completion.** `OnPlayerQuestComputeXP` (used for the XP fix)
+   fires from *three* call sites - the real reward, and two pure UI-preview
+   paths in `GossipDef.cpp` that only ever display the number. Adjusting a
+   `uint32&` there is safe regardless of which one fired it. Calling
+   `ModifyMoney` there would not be - it would mean simply opening a quest's
+   detail window grants real gold, repeatably, with nothing ever turned in.
+   Fixed by granting the bonus from a *different* hook,
+   `PlayerScript::OnPlayerCompleteQuest` ([PlayerScript.h:248](src/server/game/Scripting/ScriptDefines/PlayerScript.h#L248)),
+   confirmed (by reading its one call site,
+   [PlayerQuest.cpp:880](src/server/game/Entities/Player/PlayerQuest.cpp#L880))
+   to fire only at the very end of `Player::RewardQuest`, after the real
+   reward has already been granted and saved - never from a preview path.
+2. **Repeat completions of a repeatable quest.** A repeatable
+   (non-daily/weekly/monthly) quest only gives XP on its *first*
+   completion - the engine zeroes it on repeats via a check
+   (`rewarded = IsQuestRewarded(...) && !IsDFQuest() && !(IsDaily() || ...)`,
+   [PlayerQuest.cpp:746](src/server/game/Entities/Player/PlayerQuest.cpp#L746))
+   that happens in the caller, before `CalculateQuestRewardXP` is even
+   invoked. Since the safe hook above fires *after* that point, recomputing
+   XP from scratch there (`OnPlayerCompleteQuest` has no XP value handed to
+   it - it has to be recomputed to know the bonus size) has no visibility
+   into whether this was the first completion or a repeat, and would
+   otherwise compute a nonzero "would-be" boost every time, even on repeats
+   that give zero actual XP - i.e. free gold for repeating a cheap quest
+   forever. Closed the simple, conservative way rather than trying to
+   exactly replicate that check: `GrantQuestGoldBonus` skips entirely for
+   any `quest->IsRepeatable()`, full stop, rather than only the narrower
+   "already collected once" case. Costs nothing important (dailies/weeklies
+   are usually current-level content anyway, not the outleveled case this
+   module cares about) and removes the exploit outright.
+
+Defaulted **off** (`DynamicLeveling.QuestScaling.GoldBonus.Enable`, default
+`0`) - unlike every other option in this module, this one is a new reward
+mechanic with real economy impact, not a bug fix, so it's opt-in.
+
+## Quest difficulty display (color/level shown to the client) - documented, not yet implemented
+
+The XP *number* shown in the quest-detail dialog ("you will receive X
+experience") is already correct - confirmed it's computed server-side and
+sent as a number (`Player::CalculateQuestRewardXP` → `OnPlayerQuestComputeXP`,
+the same hook `ScaleQuestXP` uses), not computed by the client. What's
+*not* fixed is the difficulty **color** (green/yellow/orange/red/gray) shown
+in the quest log, gossip menu, and map - a heavily-outleveled-but-now-fully-paying
+quest will still visually look gray.
+
+**Corrected understanding of why** (an earlier pass at this got it
+partially wrong): quest data is not in any client DBC - title, level,
+objectives, and rewards are entirely server-authoritative, sent via packets
+like `SMSG_QUEST_QUERY_RESPONSE`. The DBC-backed tables mentioned elsewhere
+in this doc (`QuestXP.dbc`/`quest_money_reward`) are generic *formula*
+tables (e.g. "base XP for a level-N quest"), not per-quest content - a
+different thing entirely. So the color isn't a DBC limitation. The actual
+situation: the client computes the color itself, by comparing the quest's
+level against the player's own (always-known) level - the same way it would
+compute a mob's nameplate color from a level number. The reason the
+creature fix (`OnPatchValuesUpdate`) doesn't have a quest equivalent isn't
+that quests are fundamentally different - it's that creature level/health
+go through *one* shared, cached, per-observer-patchable system
+(`Object::BuildValuesUpdate`), while a quest's level gets written
+independently, raw, at each of several separate packet-build call sites,
+with no shared function any of them route through. Same trick (hand the
+client a different number, let its own logic do the rest) - just needs
+applying at more than one place because there's no single choke point.
+
+**Confirmed dead code, not a 4th place to fix**: `Quest::queryData` /
+`Quest::InitializeQueryData()` ([QuestDef.cpp:328](src/server/game/Quests/QuestDef.cpp#L328))
+build and cache a `SMSG_QUEST_QUERY_RESPONSE` packet that is never actually
+sent anywhere in this codebase - `PlayerMenu::SendQuestQueryResponse`
+(below) builds its own packet fresh on every call instead. Worth knowing
+about so it isn't mistaken for a relevant caching layer; not worth touching.
+
+**Every place that actually sends a quest's level to a client**, all
+writing the raw `Quest::GetQuestLevel()` value directly with no hook around
+it today:
+
+1. `PlayerMenu::SendGossipMenu` — [GossipDef.cpp:224](src/server/game/Entities/Creature/GossipDef.cpp#L224).
+   Feeds the quest icon/level in an NPC's gossip "available quests" list.
+2. `PlayerMenu::SendQuestGiverQuestList` — [GossipDef.cpp:366](src/server/game/Entities/Creature/GossipDef.cpp#L366).
+   Feeds the quest-greeting window (the list shown before accepting).
+3. `PlayerMenu::SendQuestQueryResponse` — [GossipDef.cpp:536](src/server/game/Entities/Creature/GossipDef.cpp#L536).
+   The main one: triggered by `CMSG_QUEST_QUERY` ([QuestHandler.cpp:237](src/server/game/Handlers/QuestHandler.cpp#L237)),
+   which the client sends whenever it needs quest details it doesn't
+   already have cached - including populating/refreshing quest log entries.
+   Confirmed via `Player::AddQuest` ([PlayerQuest.cpp:510](src/server/game/Entities/Player/PlayerQuest.cpp#L510))
+   that adding a quest to the log does *not* proactively push this data -
+   the client always separately requests it, so this one function is doing
+   most of the real work for what the quest log displays.
+4. (Low priority, rare) `Player::PrettyPrintRequirementsQuestList` —
+   [PlayerStorage.cpp:6747](src/server/game/Entities/Player/PlayerStorage.cpp#L6747).
+   A quest chat-link (`|Hquest:id:level|h[title]|h|r`) printed by a specific
+   progression-checking command, not core gameplay. WoW chat links do
+   encode level for the client's own link-coloring too, so it's technically
+   the same category of fix, just far lower traffic.
+
+**Proposed fix** (not yet built): one new hook, in the same shape as the
+already-multi-call-site `OnPlayerQuestComputeXP` pattern this module
+already relies on - a single hook definition,
+e.g. `PlayerScript::OnPlayerGetQuestLevelForDisplay(Player const*, Quest const*, int32& level)`,
+invoked from call sites 1-3 above (4 optionally, given how low-traffic it
+is), replacing each raw `quest->GetQuestLevel()` read with the hook-adjusted
+value. The module's implementation would mirror `GetVirtualLevel`'s logic
+(cap at `playerLevel - threshold` when the quest is upscaled, leave
+untouched otherwise) but applied to the *quest's* level rather than a
+creature's. This needs a real core change - not because the logic differs
+per site, but because there's no existing hook at any of them and no single
+shared function to add just one hook to. Scope is small (one hook
+definition + 3-4 one-line call-site edits), same category of change as the
+original `OnCreatureGetLevelForTarget` hook, just with more call sites to
+touch instead of one.
+
 ## Configuration
 
 `conf/mod_dynamic_leveling.conf.dist`:
 
 - `DynamicLeveling.Enable` (default `1`) — enable/disable the whole module.
-- `DynamicLeveling.Threshold` (default `4`) — see "Activation threshold" above.
+- `DynamicLeveling.Threshold` (default `4`) — see "Activation threshold" above;
+  also used as the quest XP threshold.
+- `DynamicLeveling.QuestScaling.Enable` (default `1`) — independent toggle for
+  quest XP scaling specifically; off if the master `Enable` switch is off.
 
 ## Deferred work
 

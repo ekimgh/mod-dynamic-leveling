@@ -4,7 +4,9 @@
 
 #include "DynamicLeveling.h"
 #include "Creature.h"
+#include "ObjectMgr.h"
 #include "Player.h"
+#include "QuestDef.h"
 #include "ScriptMgr.h"
 #include "Unit.h"
 #include "UpdateFieldFlags.h"
@@ -82,6 +84,13 @@ public:
 
     void OnPlayerLevelChanged(Player* player, uint8 /*oldLevel*/) override
     {
+        RefreshNearbyCreatures(player);
+        RefreshQuestLog(player);
+    }
+
+private:
+    static void RefreshNearbyCreatures(Player* player)
+    {
         UpdateData updateData;
 
         player->DoForAllVisibleWorldObjects([player, &updateData](WorldObject* object)
@@ -101,6 +110,26 @@ public:
         WorldPacket packet;
         updateData.BuildPacket(packet);
         player->SendDirectMessage(&packet);
+    }
+
+    // The quest log window doesn't re-query the server just because it's reopened -
+    // it shows whatever SMSG_QUEST_QUERY_RESPONSE last told the client, which for a
+    // quest already in the log could be from well before this level-up (or from
+    // before this module's level-aware display hook even existed). Proactively
+    // resending it for every active quest forces the client to refresh its cached
+    // copy - level (and therefore color) and the XP preview number both come from
+    // the same packet, so this fixes both in one push.
+    static void RefreshQuestLog(Player* player)
+    {
+        for (uint16 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        {
+            uint32 questId = player->GetQuestSlotQuestId(slot);
+            if (!questId)
+                continue;
+
+            if (Quest const* quest = sObjectMgr->GetQuestTemplate(questId))
+                player->PlayerTalkClass->SendQuestQueryResponse(quest);
+        }
     }
 };
 

@@ -20,8 +20,26 @@
 #                      max(nativeLevel, playerLevel - Threshold) - e.g. with the
 #                      default of 4, a level 50 player scales any monster native
 #                      level 1-45 up to level 46; native level 46+ is left alone.
+#                      Also used as the quest XP threshold below (same knob, same
+#                      "no more than Threshold levels behind you" idea).
 #        Default:     4
+#
+#    DynamicLeveling.QuestScaling.Enable
+#        Description: Re-scale quest XP rewards so a quest more than
+#                      DynamicLeveling.Threshold levels below the player pays out as
+#                      if the quest itself were a virtual level of
+#                      max(questLevel, playerLevel - Threshold) - anchored toward the
+#                      player's level, the same shape as monster upscaling - instead
+#                      of the engine's normal level-gap discount (which can shrink to
+#                      10% of base, though never literally zero). Note this can
+#                      produce noticeably large rewards for very outleveled quests,
+#                      since reward tables scale up steeply with level. Independent
+#                      of DynamicLeveling.Enable's monster-upscaling behavior, but
+#                      disabled if that master switch is off.
+#        Default:     1 - Enabled
+#                     0 - Disabled
 #
 
 DynamicLeveling.Enable = 1
 DynamicLeveling.Threshold = 4
+DynamicLeveling.QuestScaling.Enable = 1
